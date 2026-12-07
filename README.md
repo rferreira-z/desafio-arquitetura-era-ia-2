@@ -135,8 +135,8 @@ Um JSON por execução em `evals/reports/` (fora do git; o CI o publica como art
 
 O workflow [.github/workflows/gate.yml](.github/workflows/gate.yml) roda em todo push e pull request: testes unitários, `docker compose up -d --build --wait` com banco limpo, gate, relatório como artefato e logs dos serviços se falhar.
 
-- Execução **aprovada** na `main`: LINK_MAIN
-- Execução **reprovada** porque a correção do INC-01 foi desfeita de propósito (PR LINK_PR_NUM): LINK_PR_RUN
+- Execução **aprovada** na `main`: https://github.com/rferreira-z/desafio-arquitetura-era-ia-2/actions/runs/47802735862 (`gate: APROVADO (40 itens; 40 passando)`)
+- Execução **reprovada** porque a correção do INC-01 foi desfeita de propósito ([PR #1](https://github.com/rferreira-z/desafio-arquitetura-era-ia-2/pull/1), que não deve ser mergeado): https://github.com/rferreira-z/desafio-arquitetura-era-ia-2/actions/runs/47803043827 (`gate: REPROVADO (2 item de incidente falhando)`, os dois itens do INC-01)
 
 ## Mapa de decisões
 
