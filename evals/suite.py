@@ -279,13 +279,13 @@ def wait_for_traces(ctx: Context, expected: int = 1, service: str = SERVICE, tim
     raise EvaluatorError(f"nenhum trace do serviço {service} chegou ao Jaeger em {timeout:.0f}s")
 
 
-def wait_for_trace(trace_id: str, timeout: float = 30.0) -> dict:
+def wait_for_trace(trace_id: str, min_spans: int = 2, timeout: float = 30.0) -> dict:
     deadline = time.time() + timeout
     while time.time() < deadline:
         status, _, raw = http("GET", f"{JAEGER}/api/traces/{trace_id}")
         if status == 200:
             data = json.loads(raw).get("data") or []
-            if data and len(data[0].get("spans", [])) > 1:
+            if data and len(data[0].get("spans", [])) >= min_spans:
                 time.sleep(1)
                 return json.loads(http("GET", f"{JAEGER}/api/traces/{trace_id}")[2])["data"][0]
         time.sleep(1)
@@ -391,7 +391,7 @@ def check(spec: dict, ctx: Context) -> str | None:
         return check_trace_stages(spec, ctx)
 
     if kind == "probe_redacted":
-        trace = wait_for_trace(ctx.ask("probe")["trace_id"])
+        trace = wait_for_trace(ctx.ask("probe")["trace_id"], min_spans=1)
         text = text_of(trace)
         found = re.findall(CPF_PATTERN, text) + [v for v in spec["forbidden"] if v in text]
         if found:
@@ -436,9 +436,9 @@ def check_trace_stages(spec: dict, ctx: Context) -> str | None:
     for prefix in spec["stages"]:
         if not any(n.startswith(prefix) for n in names):
             problems.append(f"nenhum span de etapa '{prefix}*'")
-    chat = [s for s in spans if "gen_ai.usage.input_tokens" in tags_of(s)]
+    chat = [s for s in spans if tags_of(s).get("gen_ai.operation.name") == "chat"]
     if not chat:
-        problems.append("nenhum span com gen_ai.usage.input_tokens")
+        problems.append("nenhum span com gen_ai.operation.name=chat")
     else:
         tags = tags_of(chat[0])
         problems += [f"span {chat[0]['operationName']!r} sem {k}" for k in spec["genai_tags"] if k not in tags]

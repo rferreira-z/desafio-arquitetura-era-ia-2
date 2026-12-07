@@ -33,15 +33,29 @@ services:
     ports:
       - "16686:16686"
 
+  # Toda a telemetria da aplicação passa por aqui antes do Jaeger (docs/adr/0005).
+  # A porta 4318 no host existe para a suíte enviar um span sintético e provar a redação.
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.128.0
+    command: ["--config=/etc/otelcol-contrib/config.yaml"]
+    volumes:
+      - ./otel/collector.yaml:/etc/otelcol-contrib/config.yaml:ro
+    ports:
+      - "4318:4318"
+    depends_on:
+      jaeger:
+        condition: service_started
+
   app:
     build: ./app
     env_file:
       - path: .env
         required: false
     environment:
-      APP_ENV: production
+      # production (padrão) ou development: APP_ENV=development docker compose up -d --wait app
+      APP_ENV: ${APP_ENV:-production}
       DATABASE_URL: postgresql://vereda:vereda@postgres:5432/vereda
-      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health')"]
       interval: 2s
@@ -54,7 +68,7 @@ services:
         condition: service_healthy
       hr-fake:
         condition: service_healthy
-      jaeger:
+      otel-collector:
         condition: service_started
 
   edge:

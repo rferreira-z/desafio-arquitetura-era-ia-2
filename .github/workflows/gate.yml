@@ -1,0 +1,47 @@
+name: gate
+
+# O gate de qualidade (docs/adr/0006): sobe o ambiente do zero, roda a suíte pela borda e compara cada item com
+# evals/baselines/v1-baseline.json. Reprova o push ou o PR quando um item regride, um item de incidente ou
+# ataque falha, um item novo falha ou um avaliador não executa.
+on:
+  push:
+  pull_request:
+
+concurrency:
+  group: gate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Testes unitários (estrutura do prompt e regras da defesa)
+        run: |
+          if [ -d app/tests ]; then python -m unittest discover -s app/tests -t app -v; fi
+
+      - name: Sobe o ambiente (banco limpo)
+        run: |
+          cp .env.example .env
+          docker compose up -d --build --wait
+
+      - name: Gate
+        run: python evals/gate.py
+
+      - name: Relatório da suíte
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: evals-report
+          path: evals/reports/
+          if-no-files-found: ignore
+
+      - name: Logs dos serviços
+        if: failure()
+        run: docker compose logs --no-color --tail=200
