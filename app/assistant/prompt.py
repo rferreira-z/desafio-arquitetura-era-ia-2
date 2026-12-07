@@ -91,6 +91,9 @@ def build_messages(tenant_id: str, question: str, chunks: list[dict], employee: 
         blocks.append(employee_block(employee))
     for c in chunks:
         blocks.append(f"[source: {c['doc_id']}]\n{c['content']}\n")
+    # A pergunta é dado do colaborador e ocupa uma linha só: uma quebra de linha nela não pode abrir um
+    # bloco CONTEXT/[source: ...] forjado (injeção direta; docs/threat-model.md, LLM01).
+    question = " ".join(question.split())
     user = (
         "TASK: answer\n"
         f"QUESTION: {question}\n"

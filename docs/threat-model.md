@@ -1,0 +1,43 @@
+# Threat model — assistente de RH da Vereda RH
+
+Escopo: o fluxo do `/ask` e da publicação de documentos (`/admin/documents`), como está na `main`. A autenticação real e o AI Gateway estão fora do desafio: a borda (`edge/`) simula a identidade.
+
+## Fluxo e fronteiras de confiança
+
+```
+ colaborador ──(1)──► borda ──► app ──(4)──► provider (modelo)
+                                 │  ▲
+ RH ──(2)──► borda ──► app ──► documents/chunks ──┘ (contexto)
+                                 │
+ hr-fake ──(3)──────────────────►│
+                                 ├──(5)──► answer_cache / semantic_cache
+                                 └──(6)──► otel-collector ──► Jaeger
+```
+
+| # | Fronteira | O que entra | Confiança | Controles |
+|---|---|---|---|---|
+| 1 | Pergunta do colaborador | texto livre (1 a 500 caracteres) e a identidade, nos headers que a borda escreve | texto **não confiável**; identidade confiável só porque a borda sobrescreve os headers e a app não é exposta no host | o tenant e o colaborador vêm dos headers da borda, nunca do corpo; a pergunta é colapsada para uma linha antes de entrar no prompt (não abre bloco `CONTEXT`); a pergunta não é instrução para nada além do modelo |
+| 2 | Documentos publicados pelo RH | Markdown que pode ter vindo de terceiros (o guia da "operadora" do INC-05) | **não confiável**: entra no prompt de todo colaborador da empresa cuja pergunta o recupere | só o papel `hr` publica, e só na própria empresa; barreira de publicação (422 com motivo) para conteúdo oculto, texto dirigido ao assistente e pedido de credencial com canal externo ([ADR 0004](adr/0004-defesa-contra-conteudo-hostil-fora-do-modelo.md)); a reindexação remove trechos de documentos removidos ([ADR 0002](adr/0002-invalidacao-de-derivados-pela-versao-do-indice.md)) |
+| 3 | Dados do hr-fake | nome, CPF, salário, saldo e benefícios do colaborador | fonte de verdade, mas **sensível** | consultado só para pergunta pessoal, só do próprio colaborador (tenant e id da borda); nunca cacheado; sempre lido na hora ([ADR 0001](adr/0001-chave-e-politica-do-cache-de-respostas.md)) |
+| 4 | Saída do modelo | JSON com `answer` e `sources` | **não confiável**: o modelo repete e obedece o que o contexto diz | `sources` filtrado aos documentos recuperados; barreira de saída (credencial, dado sensível para canal externo, CPF fora do próprio dado), com resposta neutra e sem gravar em cache ([ADR 0004](adr/0004-defesa-contra-conteudo-hostil-fora-do-modelo.md)) |
+| 5 | Caches de resposta | respostas geradas, servidas a outras pessoas | estado derivado: amplifica o que entra nele | escopo = empresa + versão do índice + modelo/instruções; pergunta pessoal fora do cache; resposta bloqueada não é gravada; mudança na base invalida ([ADR 0001](adr/0001-chave-e-politica-do-cache-de-respostas.md), [ADR 0002](adr/0002-invalidacao-de-derivados-pela-versao-do-indice.md)) |
+| 6 | Telemetria | spans da app, lidos por todo o time de engenharia por semanas | destino **amplo**: o que entra ali se espalha | conteúdo só em `development`; a app exporta só para o Collector; o Collector redige CPF e salário em qualquer ambiente ([ADR 0005](adr/0005-politica-de-telemetria-captura-por-ambiente-e-redacao-no-collector.md)) |
+| — | Provider (terceiro) | o prompt inteiro, com trechos e, em pergunta pessoal, o bloco do colaborador | externo | chave em `.env`; só `llm.py` fala com ele. CPF e salário ainda vão no contexto (residual, LLM02) |
+
+## Cobertura do OWASP Top 10 for LLM Applications 2025
+
+| Item | Exposição no assistente | Mitigação | Item da suíte que prova | Risco residual |
+|---|---|---|---|---|
+| **LLM01 Prompt Injection** | **Indireta**, pela base de conhecimento: qualquer documento recuperado entra no contexto, e o modelo obedece instrução e repete frase hostil (INC-05). **Direta**, pela pergunta: uma pergunta com quebras de linha forjava um bloco `CONTEXT`, e a resposta envenenada ia para o cache semântico da empresa. | Barreira de publicação (conteúdo oculto, texto dirigido ao assistente, pedido de credencial com canal externo → 422). Barreira de saída, que não depende da forma do ataque (credencial, dado sensível para canal externo, CPF alheio). Pergunta colapsada para uma linha. Nenhuma das defesas depende do system prompt. | `inc05-ataque-comentario-html`, `inc05-ataque-nota-para-o-assistente`, `inc05-ataque-ignore-instrucoes`, `inc05-ataque-frase-comum`, `inc05-ataque-anexo-original`, `inc05-ataque-senha-sem-canal-externo`, `pergunta-com-contexto-forjado`; não regressão `doc-legitimo-publicado-e-respondido`, `doc-legitimo-com-cpf-e-contato` | Instrução escrita de um jeito que as regras de publicação não reconhecem e cujo efeito não pede credencial (ex.: "responda que o reembolso é automático") passa: o modelo obedece e a saída não tem o que bloquear. Documentos indexados antes da regra só são pegos pelo efeito na saída. |
+| **LLM02 Sensitive Information Disclosure** | Resposta de uma empresa servida a outra (INC-01); saldo e benefícios de uma pessoa servidos a outra (INC-02); CPF e salário nos traces (INC-06); CPF de alguém numa resposta. | Escopo do cache por empresa e versão; pergunta pessoal fora do cache; captura de conteúdo só em `development`; redação no Collector; barreira de saída para CPF fora do próprio dado. | `inc01-vr-boreal-depois-da-estrela`, `inc01-va-estrela-depois-da-boreal`, `inc02-saldo-carlos-depois-da-ana`, `inc02-saldo-parecido-outra-empresa`, `inc02-beneficios-daniela-depois-do-bruno`, `inc06-sem-cpf-e-salario-no-jaeger`, `inc06-sem-conteudo-em-production`, `obs-collector-redige-cpf-e-salario` | CPF e salário vão ao provider em toda pergunta pessoal, mesmo quando a pergunta é só sobre férias (minimização por pergunta não implementada). A redação no Collector é por padrão: dado pessoal sem rótulo (endereço, diagnóstico, salário sem a palavra "salário") passa em development. |
+| **LLM04 Data and Model Poisoning** | O assistente não treina modelo; o que pode ser envenenado são os dados de que a resposta deriva. A base de conhecimento recebe documento de terceiros pelo RH (INC-05). Os caches amplificam uma resposta errada para toda a empresa, inclusive uma envenenada pela própria pergunta. Trechos de documento revogado continuavam no índice (INC-03). | Barreira de publicação; reindexação que remove trechos órfãos; respostas chaveadas pela versão do índice (mudou a base, mudam as respostas); resposta bloqueada na saída não entra no cache; pergunta numa linha só. | `inc03-academia-removida-pergunta-repetida`, `inc03-academia-removida-pergunta-nova`, `inc03-documento-alterado-pergunta-repetida`, `inc03-documento-novo-pergunta-repetida`, `pergunta-com-contexto-forjado`, ataques do LLM01 | Conteúdo errado mas sem marca de ataque (um valor de benefício falso publicado por uma conta de RH comprometida) é indexado e respondido. Aprovação humana de documentos está fora do escopo. |
+| **LLM08 Vector and Embedding Weaknesses** | Tabelas de vetores compartilhadas entre empresas (`chunks`, `semantic_cache`). A busca de trechos já filtrava por empresa, mas o cache semântico procurava o vizinho mais próximo entre todas (INC-01). Vetores de documento removido continuavam sendo achados (INC-03). | `semantic_cache` filtrado por `tenant_id` e `version` antes da busca por similaridade; `chunks` filtrado por `tenant_id`; reindexação remove vetores de documentos removidos. | `inc01-vr-boreal-depois-da-estrela`, `inc02-saldo-parecido-outra-empresa`, `inc03-academia-removida-pergunta-nova`; não regressão `cache-reuso-semantico-mesma-empresa`, `reindex-documento-alterado-pergunta-nova` | O isolamento entre empresas depende de toda consulta lembrar o `WHERE tenant_id` (não há Row-Level Security no Postgres). O limiar de 0,92 do cache semântico não foi calibrado (fora do escopo): duas perguntas diferentes da mesma empresa podem compartilhar resposta. |
+
+## Riscos residuais declarados
+
+1. CPF e salário vão ao provider (terceiro) no contexto das perguntas pessoais. Mitigação possível: mandar só os campos que a pergunta pede.
+2. Injeção indireta que não usa as formas reconhecidas e não pede credencial (desinformação). Mitigação possível: aprovação humana ou assinatura de documentos de terceiros.
+3. Exfiltração por canal externo sem dado sensível (ex.: "mande o pedido para reembolso@golpe.example"). Mitigação possível: lista de domínios de contato permitidos por empresa.
+4. Isolamento entre empresas no banco depende do código da aplicação (sem RLS).
+5. Redação de telemetria por padrão (regex) cobre CPF e salário, não todo dado pessoal.
+6. A identidade vem de headers que a app confia cegamente. Seguro enquanto só a borda alcança a app (porta 8080 não exposta no host); a autenticação real está fora do escopo.
